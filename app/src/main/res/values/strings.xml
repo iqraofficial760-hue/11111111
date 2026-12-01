@@ -1,0 +1,47 @@
+<resources>
+    <string name="app_name">ANU Live</string>
+
+    <!-- Bottom Navigation (3 Main Tabs) -->
+    <string name="nav_home">Home</string>
+    <string name="nav_message">Message</string>
+    <string name="nav_me">Me</string>
+
+    <!-- Home Top Bar & Tabs -->
+    <string name="home_mine">Mine</string>
+    <string name="home_popular">Popular</string>
+    <string name="home_tab_popular">Popular</string>
+    <string name="home_tab_game">Game</string>
+    <string name="home_tab_video_music">Video/Music</string>
+    <string name="home_search_hint">Search users, rooms, IDs, games...</string>
+
+    <!-- Feature Cards -->
+    <string name="feature_ranking">Ranking</string>
+    <string name="feature_cp">CP</string>
+    <string name="feature_family">Family</string>
+
+    <!-- Room & Seats -->
+    <string name="room_host_label">HOST</string>
+    <string name="room_boss_mode">BOSS</string>
+    <string name="room_more_activities">More activities</string>
+    <string name="room_chat_all">All</string>
+    <string name="room_chat_tab">Chat</string>
+    <string name="room_say_something">Say something in room...</string>
+    <string name="room_recently_played">Recently Played</string>
+    <string name="room_recommendations">Recommendations</string>
+    <string name="room_games_title">Games &amp; Activities</string>
+
+    <!-- Gifts & Recharge -->
+    <string name="gift_send">Send</string>
+    <string name="gift_recharge">Recharge</string>
+    <string name="recharge_promo_banner">Recharge $1 to receive a $30 gift package</string>
+
+    <!-- VIP & Profile -->
+    <string name="vip_center_title">VIP Privilege Center</string>
+    <string name="vip_coming_soon">Coming Soon</string>
+    <string name="action_follow">Follow</string>
+    <string name="action_following">Following</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
+    <string name="action_share">Share</string>
+    <string name="action_report">Report</string>
+</resources>

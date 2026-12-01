@@ -1,0 +1,6 @@
+{
+  "name": "ANU Live",
+  "description": "A dark purple and black mobile social live-streaming app with Live, Party, Moment, Message, and Me tabs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
