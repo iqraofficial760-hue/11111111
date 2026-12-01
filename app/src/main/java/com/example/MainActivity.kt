@@ -27,14 +27,27 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.firebase.FirestoreAnuLiveRepository
 import com.example.data.model.AppRoute
 import com.example.data.model.BottomTab
+import com.example.ui.auth.signOutWithCleanup
 import com.example.ui.components.AnuMainBottomNav
 import com.example.ui.components.GiftBottomSheet
 import com.example.ui.components.GlobalSearchScreen
@@ -44,6 +57,7 @@ import com.example.ui.components.UserProfileDetailSheet
 import com.example.ui.components.VIPLevelUpAnimation
 import com.example.ui.components.VirtualGameModal
 import com.example.ui.screens.AdminModerationScreen
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CpSpaceScreen
 import com.example.ui.screens.EventsCenterScreen
 import com.example.ui.screens.FamilyHubScreen
@@ -62,6 +76,9 @@ import com.example.ui.theme.LuxuryGoldBright
 import com.example.ui.theme.RoomDarkPurple
 import com.example.ui.theme.RoomTextPrimary
 import com.example.viewmodel.AnuLiveViewModel
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,15 +95,96 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             AnuLiveTheme {
-                AnuLiveRootApp()
+                AnuLiveAuthGate()
             }
         }
     }
 }
 
 @Composable
+fun AnuLiveAuthGate(
+    auth: FirebaseAuth? = null
+) {
+    val context = LocalContext.current
+    val resolvedAuth = remember(auth, context) {
+        auth ?: run {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            FirebaseAuth.getInstance()
+        }
+    }
+    var currentUser by remember(resolvedAuth) { mutableStateOf(resolvedAuth.currentUser) }
+
+    DisposableEffect(resolvedAuth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        resolvedAuth.addAuthStateListener(listener)
+        onDispose { resolvedAuth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(
+            onAuthSuccess = { currentUser = resolvedAuth.currentUser }
+        )
+    } else {
+        key(user.uid) {
+            AuthenticatedAnuLiveRoot(
+                currentUserId = user.uid,
+                authDisplayName = user.displayName,
+                auth = resolvedAuth
+            )
+        }
+    }
+}
+
+@Composable
+fun AuthenticatedAnuLiveRoot(
+    currentUserId: String,
+    authDisplayName: String?,
+    auth: FirebaseAuth = FirebaseAuth.getInstance()
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: AnuLiveViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                AnuLiveViewModel(
+                    currentUserId = currentUserId,
+                    authDisplayName = authDisplayName,
+                    firestoreRepo = FirestoreAnuLiveRepository(db, auth)
+                )
+            }
+        }
+    )
+
+    AnuLiveRootApp(
+        viewModel = viewModel,
+        onSignOut = {
+            signOutWithCleanup(
+                credentialManager = credentialManager,
+                scope = scope,
+                onBeforeSignOut = { viewModel.cancelRealtimeListeners() },
+                auth = auth
+            )
+        }
+    )
+}
+
+@Composable
 fun AnuLiveRootApp(
-    viewModel: AnuLiveViewModel = viewModel()
+    viewModel: AnuLiveViewModel = viewModel(),
+    onSignOut: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -145,7 +243,8 @@ fun AnuLiveRootApp(
                             onOpenEditProfile = { viewModel.openEditProfile(true) },
                             onSaveProfile = viewModel::saveProfileEdits,
                             onDismissEditProfile = { viewModel.openEditProfile(false) },
-                            onNavigate = viewModel::navigateTo
+                            onNavigate = viewModel::navigateTo,
+                            onSignOut = onSignOut
                         )
                     }
                 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -336,6 +337,7 @@ fun MeCenterScreen(
     onSaveProfile: (String, String, String) -> Unit,
     onDismissEditProfile: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val user = uiState.currentUser
@@ -506,6 +508,14 @@ fun MeCenterScreen(
                     MeNavigationRow("Admin & Safety Moderation", "Reports, Filters & Room Config", Icons.Filled.AdminPanelSettings, InkDark) {
                         onNavigate(AppRoute.ADMIN_MODERATION)
                     }
+                    MeNavigationRow(
+                        title = "Sign Out",
+                        subtitle = "Switch Google account",
+                        icon = Icons.AutoMirrored.Filled.Logout,
+                        tint = CrimsonRose,
+                        modifier = Modifier.testTag("me_sign_out_button"),
+                        onClick = onSignOut
+                    )
                 }
             }
         }
@@ -564,12 +574,13 @@ private fun MeNavigationRow(
     subtitle: String,
     icon: ImageVector,
     tint: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
         color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),

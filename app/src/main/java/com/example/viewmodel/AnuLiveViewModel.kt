@@ -1,8 +1,12 @@
 package com.example.viewmodel
 
+import android.util.Log
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.api.MockAnuLiveRepository
+import com.example.data.firebase.FirestoreAnuLiveRepository
+import com.example.data.firebase.FirestoreFamilyRecord
 import com.example.data.model.ActiveGiftPlay
 import com.example.data.model.AdminConfig
 import com.example.data.model.AppRoute
@@ -44,10 +48,15 @@ import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.LuxuryGoldMid
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.RoyalPurple
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.random.Random
@@ -98,6 +107,7 @@ data class AnuLiveUiState(
     val vipLevelUpNotice: VipLevelUpNotice? = null,
     val adminConfig: AdminConfig = AdminConfig(),
     val moderationReports: List<ModerationReport> = emptyList(),
+    val cloudSyncError: String? = null,
     val toastMessage: String? = null
 ) {
     val currentRoute: AppRoute get() = routeStack.lastOrNull() ?: AppRoute.MAIN_TABS
@@ -124,7 +134,10 @@ data class AnuLiveUiState(
 }
 
 class AnuLiveViewModel(
-    private val repository: MockAnuLiveRepository = MockAnuLiveRepository()
+    private val repository: MockAnuLiveRepository = MockAnuLiveRepository(),
+    private val currentUserId: String? = null,
+    private val authDisplayName: String? = null,
+    private val firestoreRepo: FirestoreAnuLiveRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(createInitialState())
@@ -132,6 +145,12 @@ class AnuLiveViewModel(
 
     private var seq = 100L
     private val bannedWords = listOf("spam", "scam", "fraud")
+
+    private var firestoreSyncJobs: MutableList<Job> = mutableListOf()
+    private var activeRoomMessagesJob: Job? = null
+    private var activeThreadEntriesJob: Job? = null
+    private var activeFamilyMessagesJob: Job? = null
+    private var cachedFirestoreFamilies: List<FirestoreFamilyRecord> = emptyList()
 
     init {
         viewModelScope.launch {
@@ -166,7 +185,261 @@ class AnuLiveViewModel(
                     adminConfig = adminCfg
                 )
             }
+
+            if (firestoreRepo != null && !currentUserId.isNullOrBlank()) {
+                bootstrapAndObserveFirestore(currentUserId, firestoreRepo)
+            }
         }
+    }
+
+    private fun <T> collectFirestoreStream(
+        label: String,
+        flow: Flow<T>,
+        onData: (T) -> Unit
+    ): Job {
+        return viewModelScope.launch {
+            flow
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing $label", rootError)
+                    _uiState.update { it.copy(cloudSyncError = rootError.message ?: "Cloud sync unavailable") }
+                }
+                .collect { data ->
+                    onData(data)
+                }
+        }
+    }
+
+    private suspend fun bootstrapAndObserveFirestore(
+        uid: String,
+        repo: FirestoreAnuLiveRepository
+    ) {
+        val initial = _uiState.value
+        val ensureResult = repo.ensureUserProfile(initial.currentUser, initial.wallet, authDisplayName)
+        if (ensureResult.isFailure) {
+            _uiState.update {
+                it.copy(cloudSyncError = ensureResult.exceptionOrNull()?.message)
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("userProfile", repo.observeUserProfile(uid)) { profile ->
+            if (profile != null) {
+                _uiState.update { state ->
+                    val updatedUser = state.currentUser.copy(
+                        uid = profile.uid.ifEmpty { state.currentUser.uid },
+                        username = profile.username.ifEmpty { state.currentUser.username },
+                        initials = profile.initials.ifEmpty { state.currentUser.initials },
+                        countryCode = profile.countryCode.ifEmpty { state.currentUser.countryCode },
+                        countryName = profile.countryName.ifEmpty { state.currentUser.countryName },
+                        bio = profile.bio,
+                        level = profile.level.toInt().coerceIn(1, 200),
+                        vipLevel = profile.vipLevel.toInt().coerceIn(0, 8),
+                        followersCount = profile.followersCount.toInt().coerceAtLeast(0),
+                        followingCount = profile.followingCount.toInt().coerceAtLeast(0),
+                        receivedGifts = profile.receivedGifts.coerceAtLeast(0L),
+                        sentGifts = profile.sentGifts.coerceAtLeast(0L),
+                        charmScore = profile.charmScore.coerceAtLeast(0L),
+                        familyName = profile.familyName ?: state.currentUser.familyName,
+                        cpPartnerName = profile.cpPartnerName ?: state.currentUser.cpPartnerName
+                    )
+                    state.copy(
+                        currentUser = updatedUser,
+                        wallet = state.wallet.copy(
+                            balance = profile.coinBalance.coerceAtLeast(0L),
+                            diamonds = profile.diamonds.coerceAtLeast(0L)
+                        ),
+                        cloudSyncError = null
+                    )
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("transactions", repo.observeTransactions(uid)) { cloudTxs ->
+            if (cloudTxs.isNotEmpty()) {
+                val mapped = cloudTxs.map { tx ->
+                    Transaction(
+                        id = tx.id.ifEmpty { "tx_${tx.hashCode()}" },
+                        title = tx.title,
+                        amountDelta = tx.amountDelta,
+                        timestamp = tx.timestampLabel,
+                        type = tx.type
+                    )
+                }
+                _uiState.update { state ->
+                    val existingIds = mapped.map { it.id }.toSet()
+                    val defaults = repository.initialWallet().transactions.filter { it.id !in existingIds }
+                    state.copy(wallet = state.wallet.copy(transactions = (mapped + defaults).take(30)))
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("follows", repo.observeFollows(uid)) { follows ->
+            val followedIds = follows.map { it.targetUserId }.toSet()
+            _uiState.update { state ->
+                fun applyFollow(u: User): User = u.copy(isFollowing = u.id in followedIds)
+                state.copy(
+                    rooms = state.rooms.map { r ->
+                        r.copy(
+                            host = applyFollow(r.host),
+                            seats = r.seats.map { s -> s.copy(occupant = s.occupant?.let(::applyFollow)) }
+                        )
+                    },
+                    moments = state.moments.map { m -> m.copy(author = applyFollow(m.author)) },
+                    rankings = state.rankings.map { rk -> rk.copy(user = applyFollow(rk.user)) },
+                    inspectedUser = state.inspectedUser?.let(::applyFollow)
+                )
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("reports", repo.observeReports(uid)) { reports ->
+            if (reports.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(
+                        moderationReports = reports.map {
+                            ModerationReport(
+                                id = it.id,
+                                targetName = it.targetName,
+                                reason = it.reason,
+                                status = it.status
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("settings", repo.observeModerationSettings(uid)) { cfg ->
+            if (cfg != null) {
+                _uiState.update { state ->
+                    state.copy(
+                        adminConfig = state.adminConfig.copy(
+                            bannedWordsFilterEnabled = cfg.bannedWordsFilterEnabled,
+                            autoMuteSpamEnabled = cfg.autoMuteSpamEnabled,
+                            roomLockEnabled = cfg.roomLockEnabled
+                        )
+                    )
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("joinedEvents", repo.observeJoinedEvents(uid)) { joinedList ->
+            if (joinedList.isNotEmpty()) {
+                val byId = joinedList.associateBy { it.eventId }
+                _uiState.update { state ->
+                    state.copy(
+                        events = state.events.map { ev ->
+                            val remote = byId[ev.id]
+                            if (remote != null) {
+                                ev.copy(
+                                    isJoined = remote.joined,
+                                    progress = remote.progress.toFloat().coerceIn(0f, 1f)
+                                )
+                            } else ev
+                        }
+                    )
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("directMessages", repo.observeDirectMessageThreads(uid)) { threads ->
+            if (threads.isNotEmpty()) {
+                val byId = threads.associateBy { it.id }
+                _uiState.update { state ->
+                    val updatedExisting = state.messages.map { m ->
+                        val remote = byId[m.id]
+                        if (remote != null) {
+                            m.copy(
+                                lastMessage = remote.lastMessage,
+                                unreadCount = remote.unreadCount.toInt().coerceAtLeast(0)
+                            )
+                        } else m
+                    }
+                    val existingIds = updatedExisting.map { it.id }.toSet()
+                    val additional = threads.filter { it.id !in existingIds }.map { remote ->
+                        val peer = state.allUsers.firstOrNull { it.id == remote.peerId }
+                            ?: state.currentUser.copy(
+                                id = remote.peerId,
+                                username = remote.peerUsername,
+                                initials = remote.peerUsername.take(2).uppercase()
+                            )
+                        Message(
+                            id = remote.id,
+                            peer = peer,
+                            lastMessage = remote.lastMessage,
+                            timestamp = "Synced",
+                            unreadCount = remote.unreadCount.toInt().coerceAtLeast(0),
+                            isOnline = true,
+                            history = emptyList()
+                        )
+                    }
+                    state.copy(messages = additional + updatedExisting)
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("roomStates", repo.observeRoomStates(uid)) { states ->
+            if (states.isNotEmpty()) {
+                val byRoom = states.associateBy { it.roomId }
+                _uiState.update { state ->
+                    state.copy(
+                        rooms = state.rooms.map { room ->
+                            val remote = byRoom[room.id]
+                            if (remote != null) {
+                                val resolvedTheme = RoomTheme.entries.firstOrNull { it.name == remote.themeName }
+                                    ?: room.theme
+                                room.copy(theme = resolvedTheme, isBossMode = remote.bossMode)
+                            } else room
+                        }
+                    )
+                }
+            }
+        }
+
+        firestoreSyncJobs += collectFirestoreStream("families", repo.observeFamilies(uid)) { cloudFamilies ->
+            cachedFirestoreFamilies = cloudFamilies
+            if (cloudFamilies.isNotEmpty()) {
+                _uiState.update { state ->
+                    val me = state.currentUser
+                    val mappedCloud = cloudFamilies.map { rec ->
+                        val existing = state.families.firstOrNull { it.id == rec.id }
+                        Family(
+                            id = rec.id,
+                            name = rec.name,
+                            badgeTag = rec.badgeTag,
+                            level = rec.level.toInt().coerceAtLeast(1),
+                            rank = existing?.rank ?: (state.families.size + 1),
+                            totalPoints = rec.totalPoints,
+                            leaderName = rec.leaderName,
+                            members = existing?.members ?: listOf(FamilyMember(me, "Leader", rec.totalPoints)),
+                            chatMessages = existing?.chatMessages ?: emptyList()
+                        )
+                    }
+                    val cloudIds = mappedCloud.map { it.id }.toSet()
+                    val defaults = repository.defaultFamilies().filter { it.id !in cloudIds }
+                    state.copy(families = mappedCloud + defaults)
+                }
+            }
+        }
+    }
+
+    fun cancelRealtimeListeners() {
+        firestoreSyncJobs.forEach { it.cancel() }
+        firestoreSyncJobs.clear()
+        activeRoomMessagesJob?.cancel()
+        activeRoomMessagesJob = null
+        activeThreadEntriesJob?.cancel()
+        activeThreadEntriesJob = null
+        activeFamilyMessagesJob?.cancel()
+        activeFamilyMessagesJob = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cancelRealtimeListeners()
     }
 
     private fun createInitialState(): AnuLiveUiState {
@@ -245,15 +518,17 @@ class AnuLiveViewModel(
     // Room Entry & Controls
     fun openRoom(roomId: String) {
         val user = _uiState.value.currentUser
+        val joinId = "join_${++seq}"
+        val joinText = "${user.username} enters the room"
         _uiState.update { state ->
             val updatedRooms = state.rooms.map { room ->
                 if (room.id == roomId) {
                     val joinMsg = RoomChatMessage(
-                        id = "join_${++seq}",
+                        id = joinId,
                         kind = RoomMessageKind.JOIN_EVENT,
                         senderName = user.username,
                         senderVipLevel = user.vipLevel,
-                        text = "${user.username} enters the room",
+                        text = joinText,
                         highlightColor = CyanNeon
                     )
                     room.copy(messages = (room.messages + joinMsg).takeLast(40))
@@ -271,25 +546,78 @@ class AnuLiveViewModel(
                 routeStack = nextStack
             )
         }
+
+        val uid = currentUserId
+        val repo = firestoreRepo
+        if (repo != null && !uid.isNullOrBlank()) {
+            activeRoomMessagesJob?.cancel()
+            activeRoomMessagesJob = collectFirestoreStream("roomMessages:$roomId", repo.observeRoomMessages(uid, roomId)) { cloudMsgs ->
+                if (cloudMsgs.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val mapped = cloudMsgs.map { entry ->
+                            val kind = RoomMessageKind.entries.firstOrNull { it.name == entry.kind } ?: RoomMessageKind.USER_CHAT
+                            RoomChatMessage(
+                                id = entry.id.ifEmpty { "rc_${entry.hashCode()}" },
+                                kind = kind,
+                                senderName = entry.senderName,
+                                senderVipLevel = entry.senderVipLevel.toInt(),
+                                text = entry.text,
+                                highlightColor = when (kind) {
+                                    RoomMessageKind.GIFT_EVENT -> LuxuryGoldMid
+                                    RoomMessageKind.GAME_WIN -> EmeraldBright
+                                    else -> CyanNeon
+                                }
+                            )
+                        }
+                        state.copy(
+                            rooms = state.rooms.map { r ->
+                                if (r.id == roomId) {
+                                    val cloudIds = mapped.map { it.id }.toSet()
+                                    val baseMsgs = repository.defaultLiveRooms()
+                                        .firstOrNull { it.id == roomId }?.messages
+                                        ?.filter { it.id !in cloudIds }
+                                        ?: emptyList()
+                                    r.copy(messages = (baseMsgs + mapped).takeLast(40))
+                                } else r
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun changeRoomTheme(theme: RoomTheme) {
         val roomId = _uiState.value.activeRoomId ?: return
+        var currentBossMode = false
         _uiState.update { state ->
             state.copy(
-                rooms = state.rooms.map { r -> if (r.id == roomId) r.copy(theme = theme) else r }
+                rooms = state.rooms.map { r ->
+                    if (r.id == roomId) {
+                        currentBossMode = r.isBossMode
+                        r.copy(theme = theme)
+                    } else r
+                }
             )
         }
         showToast("Room theme: ${theme.title}")
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.saveRoomState(roomId, theme.name, currentBossMode)
+            }
+        }
     }
 
     fun toggleBossMode() {
         val roomId = _uiState.value.activeRoomId ?: return
         var enabled = false
+        var activeTheme = RoomTheme.ROYAL_VELVET
         _uiState.update { state ->
             val updated = state.rooms.map { r ->
                 if (r.id == roomId) {
                     enabled = !r.isBossMode
+                    activeTheme = r.theme
                     val notice = RoomChatMessage(
                         id = "boss_${++seq}",
                         kind = RoomMessageKind.SYSTEM_ANNOUNCEMENT,
@@ -304,6 +632,12 @@ class AnuLiveViewModel(
         }
         if (enabled) {
             emitSystemBanner("BOSS MODE ACTIVE", "Room aura upgraded to Royal Boss tier", LuxuryGoldMid)
+        }
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.saveRoomState(roomId, activeTheme.name, enabled)
+            }
         }
     }
 
@@ -356,7 +690,6 @@ class AnuLiveViewModel(
                         room.copy(seats = nextSeats, messages = (room.messages + seatMsg).takeLast(40))
                     }
                     else -> {
-                        // Inspect seated user
                         return@map room
                     }
                 }
@@ -401,8 +734,9 @@ class AnuLiveViewModel(
         } else text
 
         val me = state.currentUser
+        val msgId = "rc_${++seq}"
         val msg = RoomChatMessage(
-            id = "rc_${++seq}",
+            id = msgId,
             kind = RoomMessageKind.USER_CHAT,
             senderName = me.username,
             senderVipLevel = me.vipLevel,
@@ -415,6 +749,20 @@ class AnuLiveViewModel(
                     if (r.id == roomId) r.copy(messages = (r.messages + msg).takeLast(40)) else r
                 }
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.addRoomMessage(
+                    roomId = roomId,
+                    msgId = msgId,
+                    kind = RoomMessageKind.USER_CHAT.name,
+                    senderName = me.username,
+                    senderVipLevel = me.vipLevel,
+                    text = filteredText
+                )
+            }
         }
     }
 
@@ -472,13 +820,19 @@ class AnuLiveViewModel(
         val sender = state.currentUser
         val receiver = state.giftTargetName ?: state.activeRoom?.host?.username ?: "Host"
         val playId = ++seq
+        val txId = "tx_$playId"
+        val txTitle = "Sent ${gift.name} x$qty to $receiver"
         val tx = Transaction(
-            id = "tx_$playId",
-            title = "Sent ${gift.name} x$qty to $receiver",
+            id = txId,
+            title = txTitle,
             amountDelta = -totalCost,
             timestamp = "Just now",
             type = "Gift"
         )
+        val nextBalance = state.wallet.balance - totalCost
+        val nextSentGifts = state.currentUser.sentGifts + totalCost
+        val giftMsgText = "sent ${gift.name} x$qty ($totalCost coins) to $receiver!"
+        val activeRoomId = state.activeRoomId
 
         _uiState.update { s ->
             val updatedRooms = s.rooms.map { room ->
@@ -488,7 +842,7 @@ class AnuLiveViewModel(
                         kind = RoomMessageKind.GIFT_EVENT,
                         senderName = sender.username,
                         senderVipLevel = sender.vipLevel,
-                        text = "sent ${gift.name} x$qty ($totalCost coins) to $receiver!",
+                        text = giftMsgText,
                         highlightColor = LuxuryGoldMid
                     )
                     room.copy(
@@ -511,12 +865,10 @@ class AnuLiveViewModel(
                 rooms = updatedRooms,
                 isGiftSheetOpen = false,
                 wallet = s.wallet.copy(
-                    balance = s.wallet.balance - totalCost,
+                    balance = nextBalance,
                     transactions = (listOf(tx) + s.wallet.transactions).take(20)
                 ),
-                currentUser = s.currentUser.copy(
-                    sentGifts = s.currentUser.sentGifts + totalCost
-                ),
+                currentUser = s.currentUser.copy(sentGifts = nextSentGifts),
                 activeGiftPlay = ActiveGiftPlay(
                     id = playId,
                     gift = gift,
@@ -525,6 +877,24 @@ class AnuLiveViewModel(
                     receiverName = receiver
                 )
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateWalletAndStats(coinBalance = nextBalance, sentGifts = nextSentGifts)
+                repo.recordTransaction(txId, txTitle, -totalCost, "Gift", "Just now")
+                if (activeRoomId != null) {
+                    repo.addRoomMessage(
+                        roomId = activeRoomId,
+                        msgId = "gift_msg_$playId",
+                        kind = RoomMessageKind.GIFT_EVENT.name,
+                        senderName = sender.username,
+                        senderVipLevel = sender.vipLevel,
+                        text = giftMsgText
+                    )
+                }
+            }
         }
 
         if (gift.isFullScreenAnimation || totalCost >= 50000) {
@@ -554,23 +924,34 @@ class AnuLiveViewModel(
 
     fun purchaseCoinPackage(pack: CoinPackage, paymentLabel: String) {
         val added = pack.baseCoins + pack.bonusCoins
+        val txId = "tx_${++seq}"
+        val txTitle = "Recharged ${pack.priceUsd} ($paymentLabel)"
         val tx = Transaction(
-            id = "tx_${++seq}",
-            title = "Recharged ${pack.priceUsd} ($paymentLabel)",
+            id = txId,
+            title = txTitle,
             amountDelta = added,
             timestamp = "Just now",
             type = "Recharge"
         )
+        val nextBalance = _uiState.value.wallet.balance + added
         _uiState.update { s ->
             s.copy(
                 isRechargeSheetOpen = false,
                 wallet = s.wallet.copy(
-                    balance = s.wallet.balance + added,
+                    balance = nextBalance,
                     transactions = (listOf(tx) + s.wallet.transactions).take(20)
                 )
             )
         }
         showToast("Demo Recharge Confirmed: +$added Coins")
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateWalletAndStats(coinBalance = nextBalance)
+                repo.recordTransaction(txId, txTitle, added, "Recharge", "Just now")
+            }
+        }
     }
 
     // Virtual Games inside Room (Virtual Coins Only)
@@ -605,13 +986,17 @@ class AnuLiveViewModel(
             "Nice try in ${game.name}! Spin again with virtual coins."
         }
 
+        val txId = "tx_${++seq}"
+        val txTitle = "${game.name} (Virtual Fun)"
         val tx = Transaction(
-            id = "tx_${++seq}",
-            title = "${game.name} (Virtual Fun)",
+            id = txId,
+            title = txTitle,
             amountDelta = netDelta,
             timestamp = "Just now",
             type = "Game"
         )
+        val nextBalance = (state.wallet.balance + netDelta).coerceAtLeast(0L)
+        val activeRoomId = state.activeRoomId
 
         _uiState.update { s ->
             val updatedRooms = if (won && s.activeRoomId != null) {
@@ -633,11 +1018,29 @@ class AnuLiveViewModel(
             s.copy(
                 rooms = updatedRooms,
                 wallet = s.wallet.copy(
-                    balance = (s.wallet.balance + netDelta).coerceAtLeast(0L),
+                    balance = nextBalance,
                     transactions = (listOf(tx) + s.wallet.transactions).take(20)
                 ),
                 lastGameResultText = resultMsg
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateWalletAndStats(coinBalance = nextBalance)
+                repo.recordTransaction(txId, txTitle, netDelta, "Game", "Just now")
+                if (won && activeRoomId != null) {
+                    repo.addRoomMessage(
+                        roomId = activeRoomId,
+                        msgId = "win_${++seq}",
+                        kind = RoomMessageKind.GAME_WIN.name,
+                        senderName = state.currentUser.username,
+                        senderVipLevel = state.currentUser.vipLevel,
+                        text = "won $reward virtual coins in ${game.name}!"
+                    )
+                }
+            }
         }
 
         if (won) {
@@ -655,9 +1058,10 @@ class AnuLiveViewModel(
             showToast("VIP 9 Mythic Tier is Coming Soon!")
             return
         }
+        val clamped = targetLevel.coerceIn(0, 8)
         val current = _uiState.value.currentUser.vipLevel
         _uiState.update { state ->
-            val updatedUser = state.currentUser.copy(vipLevel = targetLevel)
+            val updatedUser = state.currentUser.copy(vipLevel = clamped)
             val updatedRooms = state.rooms.map { room ->
                 room.copy(
                     seats = room.seats.map { seat ->
@@ -668,8 +1072,15 @@ class AnuLiveViewModel(
             state.copy(
                 currentUser = updatedUser,
                 rooms = updatedRooms,
-                vipLevelUpNotice = if (targetLevel != current) VipLevelUpNotice(current, targetLevel) else null
+                vipLevelUpNotice = if (clamped != current) VipLevelUpNotice(current, clamped) else null
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateWalletAndStats(vipLevel = clamped)
+            }
         }
     }
 
@@ -688,16 +1099,54 @@ class AnuLiveViewModel(
 
     fun selectFamily(familyId: String) {
         _uiState.update { it.copy(selectedFamilyId = familyId) }
+        val uid = currentUserId
+        val repo = firestoreRepo
+        val cloudFamily = cachedFirestoreFamilies.firstOrNull { it.id == familyId }
+        if (repo != null && !uid.isNullOrBlank() && cloudFamily != null) {
+            activeFamilyMessagesJob?.cancel()
+            activeFamilyMessagesJob = collectFirestoreStream(
+                "familyMessages:$familyId",
+                repo.observeFamilyMessages(uid, familyId)
+            ) { entries ->
+                if (entries.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            families = state.families.map { f ->
+                                if (f.id == familyId) {
+                                    f.copy(
+                                        chatMessages = entries.map { e ->
+                                            val kind = if (e.kind == RoomMessageKind.SYSTEM_ANNOUNCEMENT.name) {
+                                                RoomMessageKind.SYSTEM_ANNOUNCEMENT
+                                            } else RoomMessageKind.USER_CHAT
+                                            RoomChatMessage(
+                                                id = e.id.ifEmpty { "fc_${e.hashCode()}" },
+                                                kind = kind,
+                                                senderName = e.senderName,
+                                                senderVipLevel = e.senderVipLevel.toInt(),
+                                                text = e.text,
+                                                highlightColor = if (kind == RoomMessageKind.SYSTEM_ANNOUNCEMENT) LuxuryGoldMid else CyanNeon
+                                            )
+                                        }
+                                    )
+                                } else f
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun createFamily(name: String, badgeTag: String) {
-        val cleanName = name.trim()
+        val cleanName = name.trim().take(40)
         if (cleanName.isEmpty()) return
+        val cleanBadge = badgeTag.trim().uppercase().take(6).ifEmpty { "ANU" }
         val me = _uiState.value.currentUser
+        val famId = "fam_${System.currentTimeMillis()}_${++seq}"
         val newFamily = Family(
-            id = "fam_${++seq}",
+            id = famId,
             name = cleanName,
-            badgeTag = badgeTag.trim().uppercase().take(6).ifEmpty { "ANU" },
+            badgeTag = cleanBadge,
             level = 1,
             rank = _uiState.value.families.size + 1,
             totalPoints = 1000L,
@@ -715,6 +1164,26 @@ class AnuLiveViewModel(
             )
         }
         showToast("Family '$cleanName' created!")
+
+        val repo = firestoreRepo
+        val uid = currentUserId
+        if (repo != null && !uid.isNullOrBlank()) {
+            viewModelScope.launch {
+                val created = repo.createFamily(famId, cleanName, cleanBadge, me.username)
+                if (created.isSuccess) {
+                    repo.updateWalletAndStats(familyName = cleanName)
+                    repo.sendFamilyMessage(
+                        familyId = famId,
+                        msgId = "fc_${++seq}",
+                        memberUids = listOf(uid),
+                        senderName = "System",
+                        senderVipLevel = 0,
+                        text = "$cleanName family created!",
+                        kind = RoomMessageKind.SYSTEM_ANNOUNCEMENT.name
+                    )
+                }
+            }
+        }
     }
 
     fun sendFamilyChat(text: String) {
@@ -722,13 +1191,30 @@ class AnuLiveViewModel(
         val famId = _uiState.value.selectedFamilyId ?: return
         if (clean.isEmpty()) return
         val me = _uiState.value.currentUser
-        val msg = RoomChatMessage("fc_${++seq}", RoomMessageKind.USER_CHAT, me.username, me.vipLevel, clean, CyanNeon)
+        val msgId = "fc_${++seq}"
+        val msg = RoomChatMessage(msgId, RoomMessageKind.USER_CHAT, me.username, me.vipLevel, clean, CyanNeon)
         _uiState.update { s ->
             s.copy(
                 families = s.families.map { f ->
                     if (f.id == famId) f.copy(chatMessages = f.chatMessages + msg) else f
                 }
             )
+        }
+
+        val repo = firestoreRepo
+        val uid = currentUserId
+        val cloudFamily = cachedFirestoreFamilies.firstOrNull { it.id == famId }
+        if (repo != null && !uid.isNullOrBlank() && cloudFamily != null) {
+            viewModelScope.launch {
+                repo.sendFamilyMessage(
+                    familyId = famId,
+                    msgId = msgId,
+                    memberUids = cloudFamily.memberUids,
+                    senderName = me.username,
+                    senderVipLevel = me.vipLevel,
+                    text = clean
+                )
+            }
         }
     }
 
@@ -738,15 +1224,29 @@ class AnuLiveViewModel(
             openRechargeSheet()
             return
         }
+        val nextBalance = _uiState.value.wallet.balance - cost
+        val txId = "tx_${++seq}"
+        val tx = Transaction(txId, "Sent CP Heart (+520 CP Score)", -cost, "Just now", "CP")
         _uiState.update { s ->
             s.copy(
-                wallet = s.wallet.copy(balance = s.wallet.balance - cost),
+                wallet = s.wallet.copy(
+                    balance = nextBalance,
+                    transactions = (listOf(tx) + s.wallet.transactions).take(20)
+                ),
                 cpPairs = s.cpPairs.mapIndexed { index, cp ->
                     if (index == 0) cp.copy(cpScore = cp.cpScore + 520, giftsExchanged = cp.giftsExchanged + 1) else cp
                 }
             )
         }
         showToast("Sent CP Heart (+520 CP Score)")
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateWalletAndStats(coinBalance = nextBalance)
+                repo.recordTransaction(txId, "Sent CP Heart (+520 CP Score)", -cost, "CP", "Just now")
+            }
+        }
     }
 
     fun toggleMomentLike(momentId: String) {
@@ -793,14 +1293,25 @@ class AnuLiveViewModel(
     }
 
     fun joinEvent(eventId: String) {
+        var nextProgress = 0.15f
         _uiState.update { s ->
             s.copy(
                 events = s.events.map { ev ->
-                    if (ev.id == eventId) ev.copy(isJoined = true, progress = (ev.progress + 0.15f).coerceAtMost(1f)) else ev
+                    if (ev.id == eventId) {
+                        nextProgress = (ev.progress + 0.15f).coerceAtMost(1f)
+                        ev.copy(isJoined = true, progress = nextProgress)
+                    } else ev
                 }
             )
         }
         showToast("Joined event!")
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.saveJoinedEvent(eventId, joined = true, progress = nextProgress)
+            }
+        }
     }
 
     fun updateMessageSearch(query: String) {
@@ -815,6 +1326,44 @@ class AnuLiveViewModel(
                 messages = s.messages.map { m -> if (m.id == threadId) m.copy(unreadCount = 0) else m }
             )
         }
+
+        val uid = currentUserId
+        val repo = firestoreRepo
+        if (threadId == null) {
+            activeThreadEntriesJob?.cancel()
+            activeThreadEntriesJob = null
+        } else if (repo != null && !uid.isNullOrBlank()) {
+            activeThreadEntriesJob?.cancel()
+            activeThreadEntriesJob = collectFirestoreStream(
+                "dmEntries:$threadId",
+                repo.observeDirectMessageEntries(uid, threadId)
+            ) { entries ->
+                if (entries.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val mapped = entries.map { e ->
+                            DirectMessage(
+                                id = e.id.ifEmpty { "dm_${e.hashCode()}" },
+                                fromMe = e.fromMe,
+                                text = e.text,
+                                timestamp = e.timestampLabel
+                            )
+                        }
+                        state.copy(
+                            messages = state.messages.map { m ->
+                                if (m.id == threadId) {
+                                    val cloudIds = mapped.map { it.id }.toSet()
+                                    val defaults = repository.defaultMessages()
+                                        .firstOrNull { it.id == threadId }?.history
+                                        ?.filter { it.id !in cloudIds }
+                                        ?: emptyList()
+                                    m.copy(history = defaults + mapped)
+                                } else m
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun openMessageWithUser(user: User) {
@@ -824,13 +1373,14 @@ class AnuLiveViewModel(
                 it.copy(
                     inspectedUser = null,
                     selectedBottomTab = BottomTab.MESSAGE,
-                    routeStack = listOf(AppRoute.MAIN_TABS),
-                    activeMessageThreadId = existing.id
+                    routeStack = listOf(AppRoute.MAIN_TABS)
                 )
             }
+            openMessageThread(existing.id)
         } else {
+            val newThreadId = "msg_${user.id}"
             val newThread = Message(
-                id = "msg_${++seq}",
+                id = newThreadId,
                 peer = user,
                 lastMessage = "Say hi to ${user.username}",
                 timestamp = "Now",
@@ -843,26 +1393,41 @@ class AnuLiveViewModel(
                     inspectedUser = null,
                     selectedBottomTab = BottomTab.MESSAGE,
                     routeStack = listOf(AppRoute.MAIN_TABS),
-                    messages = listOf(newThread) + it.messages,
-                    activeMessageThreadId = newThread.id
+                    messages = listOf(newThread) + it.messages
                 )
             }
+            openMessageThread(newThreadId)
         }
     }
 
     fun sendDirectMessage(rawText: String) {
         val text = rawText.trim()
-        val threadId = _uiState.value.activeMessageThreadId ?: return
+        val thread = _uiState.value.activeMessageThread ?: return
         if (text.isEmpty()) return
-        val dm = DirectMessage("dm_${++seq}", true, text, "Now")
+        val entryId = "dm_${System.currentTimeMillis()}_${++seq}"
+        val dm = DirectMessage(entryId, true, text, "Now")
         _uiState.update { s ->
             s.copy(
                 messages = s.messages.map { m ->
-                    if (m.id == threadId) {
+                    if (m.id == thread.id) {
                         m.copy(lastMessage = text, timestamp = "Now", history = m.history + dm)
                     } else m
                 }
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.saveDirectMessage(
+                    threadId = thread.id,
+                    peerId = thread.peer.id,
+                    peerUsername = thread.peer.username,
+                    entryId = entryId,
+                    text = text,
+                    timestampLabel = "Now"
+                )
+            }
         }
     }
 
@@ -882,11 +1447,16 @@ class AnuLiveViewModel(
     }
 
     fun toggleFollowUser(targetUserId: String) {
+        var nowFollowing = false
+        var targetName = targetUserId
+        var nextFollowingCount = _uiState.value.currentUser.followingCount
         _uiState.update { s ->
             var delta = 0
             fun updateU(u: User): User {
                 if (u.id != targetUserId) return u
                 val next = !u.isFollowing
+                nowFollowing = next
+                targetName = u.username
                 if (delta == 0) delta = if (next) 1 else -1
                 return u.copy(
                     isFollowing = next,
@@ -903,15 +1473,26 @@ class AnuLiveViewModel(
                 )
             }
             val updatedInspected = s.inspectedUser?.let(::updateU)
+            nextFollowingCount = (s.currentUser.followingCount + delta).coerceAtLeast(0)
             s.copy(
                 rooms = updatedRooms,
                 inspectedUser = updatedInspected,
                 moments = s.moments.map { m -> m.copy(author = updateU(m.author)) },
                 rankings = s.rankings.map { rk -> rk.copy(user = updateU(rk.user)) },
-                currentUser = s.currentUser.copy(
-                    followingCount = (s.currentUser.followingCount + delta).coerceAtLeast(0)
-                )
+                currentUser = s.currentUser.copy(followingCount = nextFollowingCount)
             )
+        }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                if (nowFollowing) {
+                    repo.setFollow(targetUserId, targetName)
+                } else {
+                    repo.removeFollow(targetUserId)
+                }
+                repo.updateWalletAndStats(followingCount = nextFollowingCount)
+            }
         }
     }
 
@@ -920,7 +1501,9 @@ class AnuLiveViewModel(
     }
 
     fun saveProfileEdits(username: String, bio: String, countryCode: String) {
-        val cleanName = username.trim().ifEmpty { _uiState.value.currentUser.username }
+        val cleanName = username.trim().take(30).ifEmpty { _uiState.value.currentUser.username }
+        val cleanInitials = cleanName.take(2).uppercase().ifEmpty { "AN" }
+        val cleanBio = bio.trim().take(200)
         val countryName = when (countryCode) {
             "ET" -> "Ethiopia"
             "EG" -> "Egypt"
@@ -933,22 +1516,37 @@ class AnuLiveViewModel(
                 isEditProfileOpen = false,
                 currentUser = s.currentUser.copy(
                     username = cleanName,
-                    initials = cleanName.take(2).uppercase(),
-                    bio = bio.trim(),
+                    initials = cleanInitials,
+                    bio = cleanBio,
                     countryCode = countryCode,
                     countryName = countryName
                 )
             )
         }
         showToast("Profile updated!")
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.updateProfile(cleanName, cleanInitials, cleanBio, countryCode, countryName)
+            }
+        }
     }
 
     fun reportTarget(targetName: String, reason: String) {
-        val report = ModerationReport("rep_${++seq}", targetName, reason, "Submitted")
+        val reportId = "rep_${System.currentTimeMillis()}_${++seq}"
+        val report = ModerationReport(reportId, targetName, reason, "Submitted")
         _uiState.update { s ->
             s.copy(moderationReports = listOf(report) + s.moderationReports)
         }
         showToast("Reported $targetName for review")
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.submitReport(reportId, targetName, reason)
+            }
+        }
     }
 
     fun kickUserFromSeat(userId: String) {
@@ -984,6 +1582,13 @@ class AnuLiveViewModel(
                 )
             )
         }
+
+        val repo = firestoreRepo
+        if (repo != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.saveModerationSettings(bannedWords, autoMute, roomLock)
+            }
+        }
     }
 
     fun showToast(message: String) {
@@ -1003,7 +1608,7 @@ class AnuLiveViewModel(
         }
     }
 
-    private fun emitSystemBanner(title: String, subtitle: String, color: androidx.compose.ui.graphics.Color) {
+    private fun emitSystemBanner(title: String, subtitle: String, color: Color) {
         val id = ++seq
         _uiState.update {
             it.copy(systemBanner = SystemBannerEvent(id, title, subtitle, color))
@@ -1012,5 +1617,9 @@ class AnuLiveViewModel(
             delay(2800L)
             _uiState.update { s -> if (s.systemBanner?.id == id) s.copy(systemBanner = null) else s }
         }
+    }
+
+    private companion object {
+        const val TAG = "AnuLiveVM"
     }
 }

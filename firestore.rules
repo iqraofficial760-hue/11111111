@@ -1,0 +1,381 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMemberList(members) {
+      return members is list &&
+             members.size() >= 1 &&
+             members.size() <= 50 &&
+             members[0] is string &&
+             request.auth.uid in members;
+    }
+
+    // 3. Standalone Entity Validation Blueprints
+    function isValidUserProfile(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.uid is string && data.uid.size() >= 4 && data.uid.size() <= 20 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 30 &&
+             data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4 &&
+             data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4 &&
+             data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 40 &&
+             data.bio is string && data.bio.size() <= 200 &&
+             data.level is int && data.level >= 1 && data.level <= 200 &&
+             data.vipLevel is int && data.vipLevel >= 0 && data.vipLevel <= 8 &&
+             data.followersCount is int && data.followersCount >= 0 &&
+             data.followingCount is int && data.followingCount >= 0 &&
+             data.receivedGifts is int && data.receivedGifts >= 0 &&
+             data.sentGifts is int && data.sentGifts >= 0 &&
+             data.charmScore is int && data.charmScore >= 0 &&
+             data.coinBalance is int && data.coinBalance >= 0 &&
+             data.diamonds is int && data.diamonds >= 0 &&
+             (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 40)) &&
+             (!('cpPartnerName' in data) || (data.cpPartnerName is string && data.cpPartnerName.size() <= 40)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.amountDelta is int &&
+             data.type in ['Gift', 'Recharge', 'Game', 'Bonus', 'Reward', 'CP'] &&
+             data.timestampLabel is string && data.timestampLabel.size() >= 1 && data.timestampLabel.size() <= 40 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFollow(data, expectedUid, expectedTargetId) {
+      return data.userId == expectedUid &&
+             data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 64 &&
+             data.targetUserId == expectedTargetId &&
+             data.targetUsername is string && data.targetUsername.size() >= 1 && data.targetUsername.size() <= 40 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidModerationReport(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60 &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200 &&
+             data.status in ['Submitted', 'Queued for review', 'Resolved'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidModerationSettings(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.bannedWordsFilterEnabled is bool &&
+             data.autoMuteSpamEnabled is bool &&
+             data.roomLockEnabled is bool &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidJoinedEvent(data, expectedUid, expectedEventId) {
+      return data.userId == expectedUid &&
+             data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 64 &&
+             data.eventId == expectedEventId &&
+             data.joined is bool &&
+             data.progress is number && data.progress >= 0.0 && data.progress <= 1.0 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDirectMessageThread(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.peerId is string && data.peerId.size() >= 1 && data.peerId.size() <= 64 &&
+             data.peerUsername is string && data.peerUsername.size() >= 1 && data.peerUsername.size() <= 40 &&
+             data.lastMessage is string && data.lastMessage.size() >= 1 && data.lastMessage.size() <= 500 &&
+             data.unreadCount is int && data.unreadCount >= 0 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDirectMessageEntry(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.fromMe is bool &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             data.timestampLabel is string && data.timestampLabel.size() >= 1 && data.timestampLabel.size() <= 40 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidUserRoomState(data, expectedUid, expectedRoomId) {
+      return data.userId == expectedUid &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 64 &&
+             data.roomId == expectedRoomId &&
+             data.themeName in ['ROYAL_VELVET', 'EMERALD_OASIS', 'CRIMSON_IMPERIAL', 'COSMIC_AURORA'] &&
+             data.bossMode is bool &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserRoomChatEntry(data, expectedUid) {
+      return data.userId == expectedUid &&
+             data.kind in ['USER_CHAT', 'JOIN_EVENT', 'GIFT_EVENT', 'GAME_WIN', 'VIP_UPGRADE', 'SYSTEM_ANNOUNCEMENT'] &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40 &&
+             data.senderVipLevel is int && data.senderVipLevel >= 0 && data.senderVipLevel <= 8 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFamily(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.badgeTag is string && data.badgeTag.size() >= 1 && data.badgeTag.size() <= 6 &&
+             data.level is int && data.level >= 1 && data.level <= 50 &&
+             data.totalPoints is int && data.totalPoints >= 0 &&
+             data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 40 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFamilyChatEntry(data) {
+      return data.userId == request.auth.uid &&
+             isValidMemberList(data.memberUids) &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40 &&
+             data.senderVipLevel is int && data.senderVipLevel >= 0 && data.senderVipLevel <= 8 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             data.kind in ['USER_CHAT', 'SYSTEM_ANNOUNCEMENT'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // 4. Collection & Subcollection Rules
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'uid', 'username', 'initials', 'countryCode', 'countryName',
+                         'bio', 'level', 'vipLevel', 'followersCount', 'followingCount',
+                         'receivedGifts', 'sentGifts', 'charmScore', 'coinBalance', 'diamonds',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'uid', 'username', 'initials', 'countryCode', 'countryName',
+                         'bio', 'level', 'vipLevel', 'followersCount', 'followingCount',
+                         'receivedGifts', 'sentGifts', 'charmScore', 'coinBalance', 'diamonds',
+                         'familyName', 'cpPartnerName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'username', 'initials', 'bio', 'countryCode', 'countryName', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'coinBalance', 'diamonds', 'sentGifts', 'receivedGifts', 'charmScore',
+                           'followingCount', 'followersCount', 'vipLevel', 'level',
+                           'familyName', 'cpPartnerName', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if false;
+
+      match /transactions/{txId} {
+        allow get: if isOwner(userId) && isValidId(txId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(txId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'amountDelta', 'type', 'timestampLabel', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'amountDelta', 'type', 'timestampLabel', 'createdAt']) &&
+                         isValidTransaction(incoming(), userId);
+        allow update, delete: if false;
+      }
+
+      match /follows/{targetUserId} {
+        allow get: if isOwner(userId) && isValidId(targetUserId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(targetUserId) &&
+                         incoming().keys().hasAll(['userId', 'targetUserId', 'targetUsername', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'targetUserId', 'targetUsername', 'createdAt']) &&
+                         isValidFollow(incoming(), userId, targetUserId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(targetUserId);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isOwner(userId) && isValidId(reportId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(reportId) &&
+                         incoming().keys().hasAll(['userId', 'targetName', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'targetName', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().status in ['Submitted', 'Queued for review'] &&
+                         isValidModerationReport(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(reportId) &&
+                         isValidModerationReport(incoming(), userId) &&
+                         existing().status != 'Resolved' &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(settingId) &&
+                         incoming().keys().hasAll(['userId', 'bannedWordsFilterEnabled', 'autoMuteSpamEnabled', 'roomLockEnabled', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'bannedWordsFilterEnabled', 'autoMuteSpamEnabled', 'roomLockEnabled', 'updatedAt']) &&
+                         isValidModerationSettings(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(settingId) &&
+                         isValidModerationSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'bannedWordsFilterEnabled', 'autoMuteSpamEnabled', 'roomLockEnabled', 'updatedAt'
+                         ]);
+        allow delete: if false;
+      }
+
+      match /joinedEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll(['userId', 'eventId', 'joined', 'progress', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'eventId', 'joined', 'progress', 'updatedAt']) &&
+                         isValidJoinedEvent(incoming(), userId, eventId);
+        allow update: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         isValidJoinedEvent(incoming(), userId, eventId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().eventId == existing().eventId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['joined', 'progress', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /directMessages/{threadId} {
+        allow get: if isOwner(userId) && isValidId(threadId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(threadId) &&
+                         incoming().keys().hasAll(['userId', 'peerId', 'peerUsername', 'lastMessage', 'unreadCount', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'peerId', 'peerUsername', 'lastMessage', 'unreadCount', 'updatedAt']) &&
+                         isValidDirectMessageThread(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(threadId) &&
+                         isValidDirectMessageThread(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().peerId == existing().peerId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'unreadCount', 'updatedAt']);
+        allow delete: if false;
+
+        match /entries/{entryId} {
+          allow get: if isOwner(userId) && isValidId(threadId) && isValidId(entryId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+                           isValidId(threadId) &&
+                           isValidId(entryId) &&
+                           incoming().keys().hasAll(['userId', 'fromMe', 'text', 'timestampLabel', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'fromMe', 'text', 'timestampLabel', 'createdAt']) &&
+                           isValidDirectMessageEntry(incoming(), userId) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/directMessages/$(threadId));
+          allow update, delete: if false;
+        }
+      }
+
+      match /roomStates/{roomId} {
+        allow get: if isOwner(userId) && isValidId(roomId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(roomId) &&
+                         incoming().keys().hasAll(['userId', 'roomId', 'themeName', 'bossMode', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'roomId', 'themeName', 'bossMode', 'updatedAt']) &&
+                         isValidUserRoomState(incoming(), userId, roomId);
+        allow update: if isOwner(userId) &&
+                         isValidId(roomId) &&
+                         isValidUserRoomState(incoming(), userId, roomId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['themeName', 'bossMode', 'updatedAt']);
+        allow delete: if false;
+
+        match /messages/{msgId} {
+          allow get: if isOwner(userId) && isValidId(roomId) && isValidId(msgId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+                           isValidId(roomId) &&
+                           isValidId(msgId) &&
+                           incoming().keys().hasAll(['userId', 'kind', 'senderName', 'senderVipLevel', 'text', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'kind', 'senderName', 'senderVipLevel', 'text', 'createdAt']) &&
+                           isValidUserRoomChatEntry(incoming(), userId);
+          allow update, delete: if false;
+        }
+      }
+    }
+
+    match /families/{familyId} {
+      allow get: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerId', 'memberUids', 'name', 'badgeTag', 'level', 'totalPoints', 'leaderName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'memberUids', 'name', 'badgeTag', 'level', 'totalPoints', 'leaderName', 'createdAt', 'updatedAt']) &&
+                       isValidFamily(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       isValidFamily(incoming()) &&
+                       request.auth.uid == existing().ownerId &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['totalPoints', 'level', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(msgId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(msgId) &&
+                         incoming().keys().hasAll(['userId', 'memberUids', 'senderName', 'senderVipLevel', 'text', 'kind', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'memberUids', 'senderName', 'senderVipLevel', 'text', 'kind', 'createdAt']) &&
+                         isValidFamilyChatEntry(incoming()) &&
+                         exists(/databases/$(database)/documents/families/$(familyId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/families/$(familyId)).data.memberUids;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

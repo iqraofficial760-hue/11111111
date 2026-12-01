@@ -1,0 +1,600 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, VIP tier, social counters, and virtual coin wallet balances.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "uid": {
+          "type": "string",
+          "description": "Display numeric UID for ANU Live."
+        },
+        "username": {
+          "type": "string",
+          "description": "User display name (1-30 chars)."
+        },
+        "initials": {
+          "type": "string",
+          "description": "Avatar initials (1-4 chars)."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO country code (e.g., ET, EG, AE, SA)."
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Human-readable country name."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Profile bio (max 200 chars)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "User experience level (1-200)."
+        },
+        "vipLevel": {
+          "type": "integer",
+          "description": "VIP tier level (0-8)."
+        },
+        "followersCount": {
+          "type": "integer",
+          "description": "Followers count."
+        },
+        "followingCount": {
+          "type": "integer",
+          "description": "Following count."
+        },
+        "receivedGifts": {
+          "type": "integer",
+          "description": "Total gift coins received."
+        },
+        "sentGifts": {
+          "type": "integer",
+          "description": "Total gift coins sent."
+        },
+        "charmScore": {
+          "type": "integer",
+          "description": "Charm score."
+        },
+        "coinBalance": {
+          "type": "integer",
+          "description": "Virtual coin balance."
+        },
+        "diamonds": {
+          "type": "integer",
+          "description": "Virtual diamonds / charm balance."
+        },
+        "familyName": {
+          "type": "string",
+          "description": "Optional joined family name."
+        },
+        "cpPartnerName": {
+          "type": "string",
+          "description": "Optional CP partner display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "uid",
+        "username",
+        "initials",
+        "countryCode",
+        "countryName",
+        "bio",
+        "level",
+        "vipLevel",
+        "followersCount",
+        "followingCount",
+        "receivedGifts",
+        "sentGifts",
+        "charmScore",
+        "coinBalance",
+        "diamonds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable virtual coin wallet transaction record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Transaction summary label."
+        },
+        "amountDelta": {
+          "type": "integer",
+          "description": "Coin change delta."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Gift", "Recharge", "Game", "Bonus", "Reward", "CP"],
+          "description": "Transaction category."
+        },
+        "timestampLabel": {
+          "type": "string",
+          "description": "Display timestamp label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amountDelta",
+        "type",
+        "timestampLabel",
+        "createdAt"
+      ]
+    },
+    "FollowRecord": {
+      "title": "FollowRecord",
+      "description": "Persisted follow relationship from the signed-in user to a host/creator.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Follower Firebase Auth UID."
+        },
+        "targetUserId": {
+          "type": "string",
+          "description": "Followed creator ID."
+        },
+        "targetUsername": {
+          "type": "string",
+          "description": "Followed creator display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "targetUserId",
+        "targetUsername",
+        "createdAt"
+      ]
+    },
+    "ModerationReportRecord": {
+      "title": "ModerationReportRecord",
+      "description": "Safety moderation report submitted by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Reporter Firebase Auth UID."
+        },
+        "targetName": {
+          "type": "string",
+          "description": "Reported target name."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Report reason."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Submitted", "Queued for review", "Resolved"],
+          "description": "Report processing status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "targetName",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ModerationSettings": {
+      "title": "ModerationSettings",
+      "description": "User room safety & moderation configuration.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "bannedWordsFilterEnabled": {
+          "type": "boolean",
+          "description": "Whether banned words filter is enabled."
+        },
+        "autoMuteSpamEnabled": {
+          "type": "boolean",
+          "description": "Whether auto-mute spam flood is enabled."
+        },
+        "roomLockEnabled": {
+          "type": "boolean",
+          "description": "Whether VIP-only room lock is enabled."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "bannedWordsFilterEnabled",
+        "autoMuteSpamEnabled",
+        "roomLockEnabled",
+        "updatedAt"
+      ]
+    },
+    "JoinedEventRecord": {
+      "title": "JoinedEventRecord",
+      "description": "Persisted event participation and progress.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "eventId": {
+          "type": "string",
+          "description": "Event identifier."
+        },
+        "joined": {
+          "type": "boolean",
+          "description": "Whether the user has joined the event."
+        },
+        "progress": {
+          "type": "number",
+          "description": "Progress ratio from 0.0 to 1.0."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "eventId",
+        "joined",
+        "progress",
+        "updatedAt"
+      ]
+    },
+    "DirectMessageThread": {
+      "title": "DirectMessageThread",
+      "description": "User-scoped direct message conversation summary.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "peerId": {
+          "type": "string",
+          "description": "Peer user ID."
+        },
+        "peerUsername": {
+          "type": "string",
+          "description": "Peer display name."
+        },
+        "lastMessage": {
+          "type": "string",
+          "description": "Latest message preview."
+        },
+        "unreadCount": {
+          "type": "integer",
+          "description": "Unread message count."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "peerId",
+        "peerUsername",
+        "lastMessage",
+        "unreadCount",
+        "updatedAt"
+      ]
+    },
+    "DirectMessageEntry": {
+      "title": "DirectMessageEntry",
+      "description": "Individual message inside a user's direct message thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "fromMe": {
+          "type": "boolean",
+          "description": "True if sent by the signed-in user."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text."
+        },
+        "timestampLabel": {
+          "type": "string",
+          "description": "Display timestamp label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "fromMe",
+        "text",
+        "timestampLabel",
+        "createdAt"
+      ]
+    },
+    "UserRoomState": {
+      "title": "UserRoomState",
+      "description": "Persisted room theme and BOSS mode preferences for a room.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Room identifier."
+        },
+        "themeName": {
+          "type": "string",
+          "enum": ["ROYAL_VELVET", "EMERALD_OASIS", "CRIMSON_IMPERIAL", "COSMIC_AURORA"],
+          "description": "Selected room visual theme."
+        },
+        "bossMode": {
+          "type": "boolean",
+          "description": "Whether BOSS mode is enabled."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "roomId",
+        "themeName",
+        "bossMode",
+        "updatedAt"
+      ]
+    },
+    "UserRoomChatEntry": {
+      "title": "UserRoomChatEntry",
+      "description": "Persisted live room chat or event message authored by the signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Author Firebase Auth UID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["USER_CHAT", "JOIN_EVENT", "GIFT_EVENT", "GAME_WIN", "VIP_UPGRADE", "SYSTEM_ANNOUNCEMENT"],
+          "description": "Message kind."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name."
+        },
+        "senderVipLevel": {
+          "type": "integer",
+          "description": "Sender VIP level (0-8)."
+        },
+        "text": {
+          "type": "string",
+          "description": "Chat message text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "kind",
+        "senderName",
+        "senderVipLevel",
+        "text",
+        "createdAt"
+      ]
+    },
+    "FamilyRecord": {
+      "title": "FamilyRecord",
+      "description": "User-created social family club scoped by membership.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of member UIDs (max 50)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Family name (1-40 chars)."
+        },
+        "badgeTag": {
+          "type": "string",
+          "description": "Short family badge tag (1-6 chars)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Family level."
+        },
+        "totalPoints": {
+          "type": "integer",
+          "description": "Total contribution points."
+        },
+        "leaderName": {
+          "type": "string",
+          "description": "Leader display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "ownerId",
+        "memberUids",
+        "name",
+        "badgeTag",
+        "level",
+        "totalPoints",
+        "leaderName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyChatEntry": {
+      "title": "FamilyChatEntry",
+      "description": "Family chat message denormalizing memberUids for flat security evaluation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Sender Firebase Auth UID."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized family member UIDs (max 50)."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name."
+        },
+        "senderVipLevel": {
+          "type": "integer",
+          "description": "Sender VIP level."
+        },
+        "text": {
+          "type": "string",
+          "description": "Chat message body."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["USER_CHAT", "SYSTEM_ANNOUNCEMENT"],
+          "description": "Message kind."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "memberUids",
+        "senderName",
+        "senderVipLevel",
+        "text",
+        "kind",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile, VIP tier, and virtual coin wallet state."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "User wallet transaction ledger."
+    },
+    "/users/{userId}/follows/{targetUserId}": {
+      "schema": { "$ref": "#/entities/FollowRecord" },
+      "description": "Creators followed by the user."
+    },
+    "/users/{userId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReportRecord" },
+      "description": "Moderation reports submitted by the user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ModerationSettings" },
+      "description": "User safety and room moderation settings."
+    },
+    "/users/{userId}/joinedEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/JoinedEventRecord" },
+      "description": "User event participation progress."
+    },
+    "/users/{userId}/directMessages/{threadId}": {
+      "schema": { "$ref": "#/entities/DirectMessageThread" },
+      "description": "User direct message threads."
+    },
+    "/users/{userId}/directMessages/{threadId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/DirectMessageEntry" },
+      "description": "Direct message entries within a thread."
+    },
+    "/users/{userId}/roomStates/{roomId}": {
+      "schema": { "$ref": "#/entities/UserRoomState" },
+      "description": "User-persisted live room theme and BOSS mode preferences."
+    },
+    "/users/{userId}/roomStates/{roomId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/UserRoomChatEntry" },
+      "description": "User-persisted live room chat and gift/game events."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/FamilyRecord" },
+      "description": "Families created or joined by the user."
+    },
+    "/families/{familyId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/FamilyChatEntry" },
+      "description": "Chat messages inside a user's family."
+    }
+  }
+}
